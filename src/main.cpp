@@ -1,0 +1,404 @@
+#include "raylib.h"
+#include "raymath.h"
+#include "rlgl.h"
+#include <opencv2/opencv.hpp>
+#include <thread>
+#include <mutex>
+#include <atomic>
+#include <cmath>
+#include <vector>
+#include <algorithm>
+
+struct VisionOutput {
+    bool faceOk;
+    float eyeX, eyeY, eyeZ;
+    int handCount;
+    float hand1[21][3];
+    float hand2[21][3];
+};
+
+extern "C" void ProcessFrameAppleVision(const cv::Mat& bgrFrame, VisionOutput* out);
+
+struct OneEuroFilter {
+    float minCutoff, beta, dCutoff;
+    float xPrev = 0.0f, dxPrev = 0.0f;
+    bool initialized = false;
+
+    OneEuroFilter(float mc = 2.0f, float b = 0.25f, float dc = 1.0f)
+        : minCutoff(mc), beta(b), dCutoff(dc) {}
+
+    float alpha(float cutoff, float dt) {
+        float tau = 1.0f / (2.0f * PI * cutoff);
+        return 1.0f / (1.0f + tau / dt);
+    }
+
+    float filter(float x, float dt) {
+        if (!initialized) {
+            xPrev = x;
+            initialized = true;
+            return x;
+        }
+        if (dt <= 0.0001f) dt = 0.016f;
+        float dx = (x - xPrev) / dt;
+        float edx = dxPrev + alpha(dCutoff, dt) * (dx - dxPrev);
+        dxPrev = edx;
+        float cutoff = minCutoff + beta * std::fabs(edx);
+        float a = alpha(cutoff, dt);
+        float xHat = xPrev + a * (x - xPrev);
+        xPrev = xHat;
+        return xHat;
+    }
+};
+
+Matrix ComputeOffAxisProjection(Vector3 eyePos, float screenW, float screenH, float nearPlane, float farPlane) {
+    float dist = std::max(0.4f, eyePos.z);
+    float scale = nearPlane / dist;
+    float left   = (-screenW * 0.5f - eyePos.x) * scale;
+    float right  = ( screenW * 0.5f - eyePos.x) * scale;
+    float bottom = (-screenH * 0.5f - eyePos.y) * scale;
+    float top    = ( screenH * 0.5f - eyePos.y) * scale;
+    return MatrixFrustum(left, right, bottom, top, nearPlane, farPlane);
+}
+
+int main() {
+    const int screenWidth = 1280;
+    const int screenHeight = 800;
+
+    SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_WINDOW_HIGHDPI);
+    InitWindow(screenWidth, screenHeight, "AetherHolo-3D | 60FPS Neural Engine Spatial Hologram");
+    SetTargetFPS(60);
+
+    Shader holoShader = LoadShader("shaders/hologram.vs", "shaders/hologram.fs");
+    int viewPosLoc = GetShaderLocation(holoShader, "viewPos");
+    int timeLoc = GetShaderLocation(holoShader, "time");
+    int colorLoc = GetShaderLocation(holoShader, "holoColor");
+    int boostLoc = GetShaderLocation(holoShader, "interactBoost");
+
+    Model ringOuter = LoadModelFromMesh(GenMeshTorus(0.14f, 1.15f, 24, 64));
+    Model ringMid   = LoadModelFromMesh(GenMeshTorus(0.18f, 0.78f, 24, 48));
+    Model coreSphere = LoadModelFromMesh(GenMeshSphere(0.42f, 32, 32));
+    Model bladeCylinder = LoadModelFromMesh(GenMeshCylinder(0.06f, 0.95f, 12));
+
+    ringOuter.materials[0].shader = holoShader;
+    ringMid.materials[0].shader = holoShader;
+    coreSphere.materials[0].shader = holoShader;
+    bladeCylinder.materials[0].shader = holoShader;
+
+    // 150 Adet Uzamsal Derinlik Parcacigi (Paralaks Etkisini Guclendirir)
+    std::vector<Vector3> dustParticles(150);
+    for (int i = 0; i != 150; i++) {
+        dustParticles[i] = {
+            (GetRandomValue(-120, 120) / 100.0f),
+            (GetRandomValue(-75, 75) / 100.0f),
+            -(GetRandomValue(10, 290) / 100.0f)
+        };
+    }
+
+    // Asenkron Kamera ve Apple Neural Engine Is Parcacigi (60 FPS Icin)
+    std::mutex visionMtx;
+    VisionOutput sharedVision{};
+    cv::Mat sharedPip(165, 220, CV_8UC4, cv::Scalar(0, 0, 0, 255));
+    std::atomic<bool> running{true};
+    std::atomic<bool> newPipReady{false};
+
+    std::thread visionThread([&]() {
+        cv::VideoCapture cap(0);
+        cap.set(cv::CAP_PROP_FRAME_WIDTH, 640);
+        cap.set(cv::CAP_PROP_FRAME_HEIGHT, 480);
+        cv::Mat frame, pipSmall, pipRGBA;
+
+        while (running.load()) {
+            if (!cap.isOpened() || !cap.read(frame)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
+            cv::flip(frame, frame, 1);
+            VisionOutput localOut{};
+            ProcessFrameAppleVision(frame, &localOut);
+
+            if (localOut.faceOk) {
+                int ex = (int)((localOut.eyeX / 3.8f + 0.5f) * frame.cols);
+                int ey = (int)((-localOut.eyeY / 2.5f + 0.5f) * frame.rows);
+                cv::circle(frame, cv::Point(ex, ey), 9, cv::Scalar(0, 255, 180), 2);
+            }
+            for (int h = 0; h != localOut.handCount; h++) {
+                const float (*pts)[3] = (h == 0) ? localOut.hand1 : localOut.hand2;
+                for (int j = 0; j != 21; j++) {
+                    int px = (int)((pts[j][0] / 2.5f + 0.5f) * frame.cols);
+                    int py = (int)((-pts[j][1] / 1.7f + 0.5f) * frame.rows);
+                    cv::circle(frame, cv::Point(px, py), 4, cv::Scalar(0, 215, 255), -1);
+                }
+            }
+
+            cv::resize(frame, pipSmall, cv::Size(220, 165));
+            cv::cvtColor(pipSmall, pipRGBA, cv::COLOR_BGR2RGBA);
+
+            {
+                std::lock_guard<std::mutex> lock(visionMtx);
+                sharedVision = localOut;
+                pipRGBA.copyTo(sharedPip);
+                newPipReady.store(true);
+            }
+        }
+    });
+
+    OneEuroFilter headXFilter(2.8f, 0.35f);
+    OneEuroFilter headYFilter(2.8f, 0.35f);
+    OneEuroFilter headZFilter(2.0f, 0.15f);
+    OneEuroFilter handXFilter(3.5f, 0.28f);
+    OneEuroFilter handYFilter(3.5f, 0.28f);
+    OneEuroFilter spreadFilter(3.0f, 0.22f);
+
+    Vector3 eyePos = {0.0f, 0.0f, 2.5f};
+    Vector2 handNorm = {0.0f, 0.0f};
+    Vector3 h1Joints[21]{}, h2Joints[21]{};
+    int activeHands = 0;
+    bool faceLocked = false;
+    bool isPinching = false;
+    float rotY = 0.0f, rotX = 0.0f;
+    float targetRotY = 0.0f, targetRotX = 0.0f;
+    float explodeFactor = 0.0f;
+    int activeMode = 1;
+
+    const int fingerEdges[20][2] = {
+        {0,1},{1,2},{2,3},{3,4},
+        {0,5},{5,6},{6,7},{7,8},
+        {5,9},{9,10},{10,11},{11,12},
+        {9,13},{13,14},{14,15},{15,16},
+        {13,17},{0,17},{17,18},{18,19}
+    };
+
+    Image pipImg = GenImageColor(220, 165, BLACK);
+    Texture2D pipTex = LoadTextureFromImage(pipImg);
+    UnloadImage(pipImg);
+
+    while (!WindowShouldClose()) {
+        float dt = GetFrameTime();
+        float time = (float)GetTime();
+
+        if (IsKeyPressed(KEY_ONE)) activeMode = 1;
+        if (IsKeyPressed(KEY_TWO)) activeMode = 2;
+        if (IsKeyPressed(KEY_THREE)) activeMode = 3;
+
+        VisionOutput vOut{};
+        {
+            std::lock_guard<std::mutex> lock(visionMtx);
+            vOut = sharedVision;
+            if (newPipReady.load()) {
+                UpdateTexture(pipTex, sharedPip.data);
+                newPipReady.store(false);
+            }
+        }
+
+        if (vOut.faceOk) {
+            faceLocked = true;
+            eyePos.x = headXFilter.filter(vOut.eyeX, dt);
+            eyePos.y = headYFilter.filter(vOut.eyeY, dt);
+            eyePos.z = headZFilter.filter(vOut.eyeZ, dt);
+        } else {
+            faceLocked = false;
+        }
+
+        activeHands = vOut.handCount;
+        isPinching = false;
+
+        if (activeHands != 0) {
+            for (int j = 0; j != 21; j++) {
+                h1Joints[j].x = Lerp(h1Joints[j].x, vOut.hand1[j][0], 26.0f * dt);
+                h1Joints[j].y = Lerp(h1Joints[j].y, vOut.hand1[j][1], 26.0f * dt);
+                h1Joints[j].z = vOut.hand1[j][2];
+
+                if (activeHands == 2) {
+                    h2Joints[j].x = Lerp(h2Joints[j].x, vOut.hand2[j][0], 26.0f * dt);
+                    h2Joints[j].y = Lerp(h2Joints[j].y, vOut.hand2[j][1], 26.0f * dt);
+                    h2Joints[j].z = vOut.hand2[j][2];
+                }
+            }
+
+            if (activeHands == 2) {
+                float midX = (h1Joints[9].x + h2Joints[9].x) * 0.5f;
+                float midY = -(h1Joints[9].y + h2Joints[9].y) * 0.5f;
+                handNorm.x = handXFilter.filter(midX, dt);
+                handNorm.y = handYFilter.filter(midY, dt);
+                targetRotY = handNorm.x * 165.0f;
+                targetRotX = handNorm.y * 100.0f;
+
+                float twoHandDist = Vector3Distance(h1Joints[9], h2Joints[9]);
+                float rawSpread = std::clamp((twoHandDist - 0.35f) * 1.15f, 0.0f, 1.0f);
+                explodeFactor = spreadFilter.filter(rawSpread, dt);
+            } else {
+                handNorm.x = handXFilter.filter(h1Joints[9].x, dt);
+                handNorm.y = handYFilter.filter(-h1Joints[9].y, dt);
+
+                float pinchDist = Vector3Distance(h1Joints[4], h1Joints[8]);
+                if (pinchDist < 0.09f) {
+                    // Basparmak ve isaret parmagi birlestiginde modeli tutar ve dondurur
+                    isPinching = true;
+                    targetRotY = handNorm.x * 180.0f;
+                    targetRotX = handNorm.y * 110.0f;
+                }
+                float rawSpread = std::clamp((pinchDist - 0.09f) * 3.0f, 0.0f, 1.0f);
+                explodeFactor = spreadFilter.filter(rawSpread, dt);
+            }
+        } else if (explodeFactor < 0.08f) {
+            // Sadece model kapaliysa kendi etrafinda yavasca doner; parcalara ayrildiysa HAVADA SABIT KALIR!
+            targetRotY += 24.0f * dt;
+            targetRotX = sinf(time * 0.8f) * 10.0f;
+        }
+        if (IsKeyPressed(KEY_SPACE)) {
+            explodeFactor = 0.0f;
+            targetRotX = 0.0f;
+        }
+
+        rotY = Lerp(rotY, targetRotY, 10.0f * dt);
+        rotX = Lerp(rotX, targetRotX, 10.0f * dt);
+
+        float camPos[3] = {eyePos.x, eyePos.y, eyePos.z};
+        SetShaderValue(holoShader, viewPosLoc, camPos, SHADER_UNIFORM_VEC3);
+        SetShaderValue(holoShader, timeLoc, &time, SHADER_UNIFORM_FLOAT);
+
+        float cCyan[3]  = {0.05f, 0.88f, 1.0f};
+        float cMed[3]   = {1.0f, 0.22f, 0.35f};
+        float cTac[3]   = {0.15f, 1.0f, 0.45f};
+        float cGold[3]  = {1.0f, 0.72f, 0.1f};
+
+        float* activeCol = cCyan;
+        if (activeHands != 0) activeCol = cGold;
+        else if (activeMode == 2) activeCol = cMed;
+        else if (activeMode == 3) activeCol = cTac;
+
+
+        float boost = (activeHands != 0) ? (0.4f + explodeFactor * 0.8f) : 0.0f;
+        SetShaderValue(holoShader, colorLoc, activeCol, SHADER_UNIFORM_VEC3);
+        SetShaderValue(holoShader, boostLoc, &boost, SHADER_UNIFORM_FLOAT);
+
+        BeginDrawing();
+        ClearBackground((Color){2, 6, 12, 255});
+
+        rlDrawRenderBatchActive();
+        rlMatrixMode(RL_PROJECTION);
+        rlLoadIdentity();
+        Matrix proj = ComputeOffAxisProjection(eyePos, 2.6f, 1.625f, 0.1f, 50.0f);
+        rlMultMatrixf(MatrixToFloat(proj));
+
+        rlMatrixMode(RL_MODELVIEW);
+        rlLoadIdentity();
+        Matrix view = MatrixLookAt(eyePos, {eyePos.x, eyePos.y, 0.0f}, {0.0f, 1.0f, 0.0f});
+        rlMultMatrixf(MatrixToFloat(view));
+
+        Color gridColor = (Color){18, 110, 145, 110};
+        for (float z = -3.0f; z <= 0.0f; z += 0.5f) {
+            DrawLine3D({-1.3f, -0.81f, z}, { 1.3f, -0.81f, z}, gridColor);
+            DrawLine3D({-1.3f,  0.81f, z}, { 1.3f,  0.81f, z}, gridColor);
+            DrawLine3D({-1.3f, -0.81f, z}, {-1.3f,  0.81f, z}, gridColor);
+            DrawLine3D({ 1.3f, -0.81f, z}, { 1.3f,  0.81f, z}, gridColor);
+        }
+        DrawLine3D({-1.3f, -0.81f, 0.0f}, {-1.3f, -0.81f, -3.0f}, SKYBLUE);
+        DrawLine3D({ 1.3f, -0.81f, 0.0f}, { 1.3f, -0.81f, -3.0f}, SKYBLUE);
+        DrawLine3D({-1.3f,  0.81f, 0.0f}, {-1.3f,  0.81f, -3.0f}, SKYBLUE);
+        DrawLine3D({ 1.3f,  0.81f, 0.0f}, { 1.3f,  0.81f, -3.0f}, SKYBLUE);
+
+        for (int i = 0; i != 150; i++) {
+            float driftY = sinf(time * 0.6f + i) * 0.03f;
+            DrawPoint3D({dustParticles[i].x, dustParticles[i].y + driftY, dustParticles[i].z}, (Color){0, 200, 255, 140});
+        }
+
+        BeginBlendMode(BLEND_ADDITIVE);
+        Matrix baseRot = MatrixRotateXYZ({rotX * DEG2RAD, rotY * DEG2RAD, 0.0f});
+
+        if (activeMode == 1) {
+            Vector3 frontOffset = Vector3Transform({0.0f, 0.0f, explodeFactor * 0.90f}, baseRot);
+            Vector3 backOffset  = Vector3Transform({0.0f, 0.0f, -explodeFactor * 0.90f}, baseRot);
+
+            ringOuter.transform = MatrixMultiply(MatrixRotateZ(time * 0.8f), baseRot);
+            DrawModel(ringOuter, {frontOffset.x, frontOffset.y, -1.0f + frontOffset.z}, 0.65f, WHITE);
+
+            ringMid.transform = MatrixMultiply(MatrixRotateZ(-time * 1.6f), baseRot);
+            DrawModel(ringMid, {0.0f, 0.0f, -1.0f}, 0.65f, WHITE);
+
+            coreSphere.transform = baseRot;
+            DrawModel(coreSphere, {backOffset.x, backOffset.y, -1.0f + backOffset.z}, 0.65f, WHITE);
+            DrawLine3D({frontOffset.x, frontOffset.y, -1.0f + frontOffset.z}, {backOffset.x, backOffset.y, -1.0f + backOffset.z}, GOLD);
+
+            for (int i = 0; i != 8; i++) {
+                float angle = (i * 45.0f + time * 90.0f) * DEG2RAD;
+                Vector3 radialOut = Vector3Transform({cosf(angle) * explodeFactor * 0.50f, sinf(angle) * explodeFactor * 0.50f, 0.0f}, baseRot);
+                bladeCylinder.transform = MatrixMultiply(MatrixRotateZ(angle), baseRot);
+                DrawModel(bladeCylinder, {radialOut.x, radialOut.y, -1.0f + radialOut.z}, 0.55f, WHITE);
+            }
+        } else if (activeMode == 2) {
+            float beat = 1.0f + 0.12f * powf(sinf(time * 5.5f), 4.0f);
+            coreSphere.transform = baseRot;
+            DrawModel(coreSphere, {0.0f, 0.0f, -1.0f}, 0.85f * beat, WHITE);
+
+            ringMid.transform = MatrixMultiply(MatrixRotateX(45.0f * DEG2RAD + time), baseRot);
+            DrawModel(ringMid, {0.0f, 0.0f, -1.0f}, 0.72f + explodeFactor * 0.45f, WHITE);
+
+            ringOuter.transform = MatrixMultiply(MatrixRotateY(-45.0f * DEG2RAD - time), baseRot);
+            DrawModel(ringOuter, {0.0f, 0.0f, -1.0f}, 0.68f + explodeFactor * 0.65f, WHITE);
+        } else {
+            for (int x = -8; x != 9; x++) {
+                for (int z = -8; z != 8; z++) {
+                    float h1 = sinf(x * 0.5f + time) * cosf(z * 0.5f) * (0.25f + explodeFactor * 0.35f);
+                    float h2 = sinf(x * 0.5f + time) * cosf((z + 1) * 0.5f) * (0.25f + explodeFactor * 0.35f);
+                    Vector3 p1 = Vector3Transform({x * 0.12f, h1 - 0.2f, z * 0.12f}, baseRot);
+                    Vector3 p2 = Vector3Transform({x * 0.12f, h2 - 0.2f, (z + 1) * 0.12f}, baseRot);
+                    p1.z -= 1.0f; p2.z -= 1.0f;
+                    DrawLine3D(p1, p2, (activeHands != 0) ? GOLD : GREEN);
+                }
+            }
+            coreSphere.transform = baseRot;
+            DrawModel(coreSphere, {0.0f, 0.35f + explodeFactor * 0.3f, -1.0f}, 0.25f, WHITE);
+        }
+
+        for (int h = 0; h != activeHands; h++) {
+            Vector3* pts = (h == 0) ? h1Joints : h2Joints;
+            for (int e = 0; e != 20; e++) {
+                DrawLine3D(pts[fingerEdges[e][0]], pts[fingerEdges[e][1]], SKYBLUE);
+            }
+            DrawLine3D(pts[19], pts[20], SKYBLUE);
+            for (int j = 0; j != 21; j++) {
+                bool isTip = (j == 4 || j == 8 || j == 12 || j == 16 || j == 20);
+                DrawSphere(pts[j], isTip ? 0.022f : 0.013f, isTip ? GOLD : WHITE);
+            }
+            DrawLine3D(pts[4], pts[8], isPinching ? GREEN : ORANGE);
+        }
+        if (activeHands == 2) {
+            DrawLine3D(h1Joints[9], h2Joints[9], GOLD);
+        }
+
+        EndBlendMode();
+
+        rlDrawRenderBatchActive();
+        rlMatrixMode(RL_PROJECTION);
+        rlLoadIdentity();
+        rlOrtho(0, screenWidth, screenHeight, 0, -1, 1);
+        rlMatrixMode(RL_MODELVIEW);
+        rlLoadIdentity();
+
+        DrawRectangle(16, 16, 650, 124, (Color){5, 15, 28, 200});
+        DrawRectangleLines(16, 16, 650, 124, (Color){0, 210, 255, 150});
+        DrawText("AETHERHOLO-3D // 60FPS NEURAL ENGINE 21-JOINT & EYE TRACKING", 28, 26, 17, (Color){0, 230, 255, 255});
+        DrawText(TextFormat("NEURAL EYE TRACKING: X=%.2f Y=%.2f Z=%.2f [%s]", eyePos.x, eyePos.y, eyePos.z, faceLocked ? "LOCKED" : "SEARCHING"), 28, 54, 14, faceLocked ? GREEN : ORANGE);
+        DrawText(activeHands != 0 ? TextFormat("HANDS: %d (%s) | EXPLODE SPREAD: %.0f%%", activeHands, activeHands == 2 ? "TWO-HAND SPREAD" : (isPinching ? "PINCH GRAB & ROTATE" : "FINGER SPREAD"), explodeFactor * 100.0f) : "HANDS: PINCH TO ROTATE | OPEN FINGERS OR 2 HANDS TO EXPLODE", 28, 76, 14, activeHands != 0 ? GOLD : SKYBLUE);
+        DrawText("MODES: [1] TURBINE  [2] MEDICAL HEART  [3] RADAR  |  [SPACE] RESET VIEW", 28, 104, 13, LIGHTGRAY);
+
+        DrawTexture(pipTex, screenWidth - 236, 16, WHITE);
+        DrawRectangleLines(screenWidth - 236, 16, 220, 165, faceLocked ? GREEN : RED);
+        DrawText(TextFormat("FPS: %d", GetFPS()), screenWidth - 236, 188, 15, GREEN);
+
+        EndDrawing();
+    }
+
+    running.store(false);
+    if (visionThread.joinable()) visionThread.join();
+
+    UnloadTexture(pipTex);
+    UnloadShader(holoShader);
+    UnloadModel(ringOuter);
+    UnloadModel(ringMid);
+    UnloadModel(coreSphere);
+    UnloadModel(bladeCylinder);
+    CloseWindow();
+    return 0;
+}
