@@ -68,7 +68,7 @@ int main() {
     InitWindow(screenWidth, screenHeight, "AetherHolo-3D | 60FPS Neural Engine Spatial Hologram");
     SetTargetFPS(60);
 
-    Shader holoShader = LoadShader("shaders/hologram.vs", "shaders/hologram.fs");
+    Shader holoShader = LoadShader(FileExists("shaders/hologram.vs") ? "shaders/hologram.vs" : "../shaders/hologram.vs", FileExists("shaders/hologram.fs") ? "shaders/hologram.fs" : "../shaders/hologram.fs");
     int viewPosLoc = GetShaderLocation(holoShader, "viewPos");
     int timeLoc = GetShaderLocation(holoShader, "time");
     int colorLoc = GetShaderLocation(holoShader, "holoColor");
@@ -100,6 +100,8 @@ int main() {
     cv::Mat sharedPip(165, 220, CV_8UC4, cv::Scalar(0, 0, 0, 255));
     std::atomic<bool> running{true};
     std::atomic<bool> newPipReady{false};
+std::atomic<float> visionLatencyMs{0.0f};
+float modelScale = 1.0f;
 
     std::thread visionThread([&]() {
         cv::VideoCapture cap(0);
@@ -114,7 +116,10 @@ int main() {
             }
             cv::flip(frame, frame, 1);
             VisionOutput localOut{};
-            ProcessFrameAppleVision(frame, &localOut);
+            auto t0 = std::chrono::high_resolution_clock::now();
+        ProcessFrameAppleVision(frame, &localOut);
+        auto t1 = std::chrono::high_resolution_clock::now();
+        visionLatencyMs.store(std::chrono::duration<float, std::milli>(t1 - t0).count());
 
             if (localOut.faceOk) {
                 int ex = (int)((localOut.eyeX / 3.8f + 0.5f) * frame.cols);
@@ -245,9 +250,19 @@ int main() {
             targetRotY += 24.0f * dt;
             targetRotX = sinf(time * 0.8f) * 10.0f;
         }
+        if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+            Vector2 md = GetMouseDelta();
+            targetRotY += md.x * 0.45f;
+            targetRotX += md.y * 0.45f;
+        }
+        float wheel = GetMouseWheelMove();
+        if (wheel != 0.0f) {
+            modelScale = std::clamp(modelScale + wheel * 0.08f, 0.45f, 2.2f);
+        }
         if (IsKeyPressed(KEY_SPACE)) {
             explodeFactor = 0.0f;
             targetRotX = 0.0f;
+            modelScale = 1.0f;
         }
 
         rotY = Lerp(rotY, targetRotY, 10.0f * dt);
@@ -385,7 +400,7 @@ int main() {
 
         DrawTexture(pipTex, screenWidth - 236, 16, WHITE);
         DrawRectangleLines(screenWidth - 236, 16, 220, 165, faceLocked ? GREEN : RED);
-        DrawText(TextFormat("FPS: %d", GetFPS()), screenWidth - 236, 188, 15, GREEN);
+        DrawText(TextFormat("FPS: %d | NEURAL: %.1f ms", GetFPS(), visionLatencyMs.load()), screenWidth - 236, 188, 14, GREEN);
 
         EndDrawing();
     }
