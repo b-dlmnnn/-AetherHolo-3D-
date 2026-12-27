@@ -60,6 +60,41 @@ Matrix ComputeOffAxisProjection(Vector3 eyePos, float screenW, float screenH, fl
     return MatrixFrustum(left, right, bottom, top, nearPlane, farPlane);
 }
 
+
+struct SmartModel {
+    Model model;
+    bool loaded = false;
+    Vector3 centerOffset = {0, 0, 0};
+    float normScale = 1.0f;
+};
+
+SmartModel LoadNormalizedModel(const char* path, Shader shader) {
+    SmartModel sm;
+    const char* resolved = FileExists(path) ? path : (FileExists(TextFormat("../%s", path)) ? TextFormat("../%s", path) : nullptr);
+    if (resolved) {
+        sm.model = LoadModel(resolved);
+        if (sm.model.meshCount > 0) {
+            BoundingBox bb = GetModelBoundingBox(sm.model);
+            Vector3 size = Vector3Subtract(bb.max, bb.min);
+            float maxDim = fmaxf(size.x, fmaxf(size.y, size.z));
+            if (maxDim > 0.0001f) sm.normScale = 1.45f / maxDim;
+            sm.centerOffset = Vector3Scale(Vector3Add(bb.min, bb.max), -0.5f * sm.normScale);
+            for (int i = 0; i < sm.model.materialCount; i++) {
+                sm.model.materials[i].shader = shader;
+            }
+            sm.loaded = true;
+        }
+    }
+    return sm;
+}
+
+void DrawSmartModel(SmartModel& sm, Matrix rot, Vector3 pos, float extraScale) {
+    float s = sm.normScale * extraScale;
+    Vector3 off = Vector3Transform(Vector3Scale(sm.centerOffset, extraScale), rot);
+    sm.model.transform = rot;
+    DrawModel(sm.model, Vector3Add(pos, off), s, WHITE);
+}
+
 int main() {
     const int screenWidth = 1280;
     const int screenHeight = 800;
@@ -73,6 +108,8 @@ int main() {
     int timeLoc = GetShaderLocation(holoShader, "time");
     int colorLoc = GetShaderLocation(holoShader, "holoColor");
     int boostLoc = GetShaderLocation(holoShader, "interactBoost");
+    int clipLoc = GetShaderLocation(holoShader, "clipY");
+    int layerLoc = GetShaderLocation(holoShader, "layerType");
 
     Model ringOuter = LoadModelFromMesh(GenMeshTorus(0.14f, 1.15f, 24, 64));
     Model ringMid   = LoadModelFromMesh(GenMeshTorus(0.18f, 0.78f, 24, 48));
@@ -102,6 +139,8 @@ int main() {
     std::atomic<bool> newPipReady{false};
 std::atomic<float> visionLatencyMs{0.0f};
 float modelScale = 1.0f;
+float sliceY = 1.50f;
+int organIndex = 0;
 
     std::thread visionThread([&]() {
         cv::VideoCapture cap(0);
@@ -177,12 +216,24 @@ float modelScale = 1.0f;
     Texture2D pipTex = LoadTextureFromImage(pipImg);
     UnloadImage(pipImg);
 
+    SmartModel glbHeartOuter = LoadNormalizedModel("assets/heart_outer.obj", holoShader);
+    SmartModel glbHeartInner = LoadNormalizedModel("assets/heart_inner.obj", holoShader);
+    // Align both layers with identical scale & offset
+    if (glbHeartOuter.loaded && glbHeartInner.loaded) {
+        glbHeartOuter.normScale = 0.92f; glbHeartOuter.centerOffset = {0,0,0};
+        glbHeartInner.normScale = 1.08f; glbHeartInner.centerOffset = {0,0,0};
+    }
+    SmartModel glbBrain = LoadNormalizedModel("assets/brain.obj", holoShader);
+
     while (!WindowShouldClose()) {
         float dt = GetFrameTime();
         float time = (float)GetTime();
 
         if (IsKeyPressed(KEY_ONE)) activeMode = 1;
-        if (IsKeyPressed(KEY_TWO)) activeMode = 2;
+        if (IsKeyPressed(KEY_TWO)) { activeMode = 2; sliceY = 1.50f; }
+        if (activeMode == 2 && (IsKeyPressed(KEY_TAB) || IsKeyPressed(KEY_O))) { organIndex = (organIndex + 1) % 2; sliceY = 1.50f; }
+        if (activeMode == 2 && (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W))) sliceY = std::min(1.50f, sliceY + 0.85f * dt);
+        if (activeMode == 2 && (IsKeyDown(KEY_DOWN) || IsKeyDown(KEY_S))) sliceY = std::max(-0.85f, sliceY - 0.85f * dt);
         if (IsKeyPressed(KEY_THREE)) activeMode = 3;
 
         VisionOutput vOut{};
@@ -257,8 +308,9 @@ float modelScale = 1.0f;
         }
         float wheel = GetMouseWheelMove();
         if (wheel != 0.0f) {
-            modelScale = std::clamp(modelScale + wheel * 0.08f, 0.45f, 2.2f);
+            modelScale = std::clamp(modelScale + wheel * 0.18f, 0.45f, 6.5f);
         }
+        if (IsKeyPressed(KEY_E)) { modelScale = (modelScale > 3.0f) ? 1.0f : 4.6f; }
         if (IsKeyPressed(KEY_SPACE)) {
             explodeFactor = 0.0f;
             targetRotX = 0.0f;
@@ -278,13 +330,15 @@ float modelScale = 1.0f;
         float cGold[3]  = {1.0f, 0.72f, 0.1f};
 
         float* activeCol = cCyan;
-        if (activeHands != 0) activeCol = cGold;
+        if (activeHands != 0 && activeMode != 2) activeCol = cGold;
         else if (activeMode == 2) activeCol = cMed;
         else if (activeMode == 3) activeCol = cTac;
 
 
         float boost = (activeHands != 0) ? (0.4f + explodeFactor * 0.8f) : 0.0f;
         SetShaderValue(holoShader, colorLoc, activeCol, SHADER_UNIFORM_VEC3);
+        float activeClip = (activeMode == 2) ? sliceY : 5.0f;
+        SetShaderValue(holoShader, clipLoc, &activeClip, SHADER_UNIFORM_FLOAT);
         SetShaderValue(holoShader, boostLoc, &boost, SHADER_UNIFORM_FLOAT);
 
         BeginDrawing();
@@ -318,7 +372,7 @@ float modelScale = 1.0f;
             DrawPoint3D({dustParticles[i].x, dustParticles[i].y + driftY, dustParticles[i].z}, (Color){0, 200, 255, 140});
         }
 
-        BeginBlendMode(BLEND_ADDITIVE);
+        if (activeMode != 2) BeginBlendMode(BLEND_ADDITIVE);
         Matrix baseRot = MatrixRotateXYZ({rotX * DEG2RAD, rotY * DEG2RAD, 0.0f});
 
         if (activeMode == 1) {
@@ -340,6 +394,19 @@ float modelScale = 1.0f;
                 Vector3 radialOut = Vector3Transform({cosf(angle) * explodeFactor * 0.50f, sinf(angle) * explodeFactor * 0.50f, 0.0f}, baseRot);
                 bladeCylinder.transform = MatrixMultiply(MatrixRotateZ(angle), baseRot);
                 DrawModel(bladeCylinder, {radialOut.x, radialOut.y, -1.0f + radialOut.z}, 0.55f, WHITE);
+            }
+        } else if (activeMode == 2 && (glbHeartOuter.loaded || glbBrain.loaded)) {
+            float beat = 1.0f + ((organIndex == 0) ? 0.05f * powf(fmaxf(0.0f, sinf(time * 5.2f)), 6.0f) : 0.01f * sinf(time * 2.5f));
+            if (organIndex == 0 && glbHeartOuter.loaded && glbHeartInner.loaded) {
+                int lInner = 1, lOuter = 0;
+                // 1. Draw opaque inner valves & chambers first
+                SetShaderValue(holoShader, layerLoc, &lInner, SHADER_UNIFORM_INT);
+                DrawSmartModel(glbHeartInner, baseRot, {0.0f, 0.0f, -1.0f}, modelScale * beat);
+                // Direct anatomical cutaway & endoscopic interior view
+            } else if (glbBrain.loaded) {
+                int lBrain = 2;
+                SetShaderValue(holoShader, layerLoc, &lBrain, SHADER_UNIFORM_INT);
+                DrawSmartModel(glbBrain, baseRot, {0.0f, 0.0f, -1.0f}, modelScale * beat);
             }
         } else if (activeMode == 2) {
             float beat = 1.0f + 0.12f * powf(sinf(time * 5.5f), 4.0f);
@@ -382,7 +449,7 @@ float modelScale = 1.0f;
             DrawLine3D(h1Joints[9], h2Joints[9], GOLD);
         }
 
-        EndBlendMode();
+        if (activeMode != 2) EndBlendMode();
 
         rlDrawRenderBatchActive();
         rlMatrixMode(RL_PROJECTION);
@@ -396,7 +463,7 @@ float modelScale = 1.0f;
         DrawText("AETHERHOLO-3D // 60FPS NEURAL ENGINE 21-JOINT & EYE TRACKING", 28, 26, 17, (Color){0, 230, 255, 255});
         DrawText(TextFormat("NEURAL EYE TRACKING: X=%.2f Y=%.2f Z=%.2f [%s]", eyePos.x, eyePos.y, eyePos.z, faceLocked ? "LOCKED" : "SEARCHING"), 28, 54, 14, faceLocked ? GREEN : ORANGE);
         DrawText(activeHands != 0 ? TextFormat("HANDS: %d (%s) | EXPLODE SPREAD: %.0f%%", activeHands, activeHands == 2 ? "TWO-HAND SPREAD" : (isPinching ? "PINCH GRAB & ROTATE" : "FINGER SPREAD"), explodeFactor * 100.0f) : "HANDS: PINCH TO ROTATE | OPEN FINGERS OR 2 HANDS TO EXPLODE", 28, 76, 14, activeHands != 0 ? GOLD : SKYBLUE);
-        DrawText("MODES: [1] TURBINE  [2] MEDICAL HEART  [3] RADAR  |  [SPACE] RESET VIEW", 28, 104, 13, LIGHTGRAY);
+        DrawText("MODES: [1] TURBINE  [2] MEDICAL (TAB: HEART/BRAIN | UP/DOWN: SLICE)  [3] RADAR", 28, 104, 13, LIGHTGRAY);
 
         DrawTexture(pipTex, screenWidth - 236, 16, WHITE);
         DrawRectangleLines(screenWidth - 236, 16, 220, 165, faceLocked ? GREEN : RED);
