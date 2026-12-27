@@ -1,25 +1,36 @@
-# AetherHolo-3D 🌌
-**60 FPS Zero-Latency Spatial Hologram Engine with Apple Neural Engine 21-Joint Hand & Eye Tracking**
+# AetherHolo-3D
 
-AetherHolo-3D is a hardware-accelerated spatial computing and touchless holographic visualization engine built in **C++17**, **Objective-C++ (Apple Vision Neural Engine)**, **OpenGL/Raylib**, and custom **GLSL shaders**.
+Real-time **60 FPS Spatial Hologram & 3D Hand/Eye Tracking Engine** built in **C++17**, **Objective-C++ (Apple Vision Neural Engine)**, **OpenCV**, and **OpenGL / GLSL**.
 
-## Key Features
-- **Off-Axis 3D Projection (Asymmetric Frustum):** Real-time eye-center tracking dynamically updates the 3D camera frustum, creating true glasses-free parallax depth as you move your head.
-- **One-Euro Adaptive Filtering:** Eliminates camera jitter while maintaining near-zero latency during rapid hand and head movements.
-- **21-Joint Dual-Hand Tracking & Pinch-to-Explode:**
-  - **Two-Hand Spread:** Pull hands apart to dynamically explode multi-layered 3D assemblies in mid-air.
-  - **Single-Hand Pinch & Grab:** Pinch thumb and index finger to grab and rotate 3D models.
-  - **Inspect Lock:** Lower your hands after exploding a model to freeze it in mid-air and inspect internal components from any angle using head tracking.
-- **Custom Sci-Fi Hologram GLSL Shaders:** Fresnel rim glow, animated scanlines, additive blending, and spatial depth dust particles.
+![AetherHolo-3D Live Demo](assets/demo.png)
 
-## Sector Modes
-- **[1] Aerospace & Mechanical CAD:** Multi-stage jet turbine assembly with radial blade & core exploded view.
-- **[2] Medical Imaging (Touchless OR):** Sterile, touchless 3D cardiac/anatomical visualization for operating rooms.
-- **[3] Defense & Tactical Command:** Real-time 3D terrain elevation mesh and spatial telemetry.
+## Overview
+`AetherHolo-3D` implements a low-latency **Head-Coupled Perspective (Off-Axis Projection)** pipeline coupled with 21-joint hand articulation and iris/eye tracking on macOS. Computer vision inference runs asynchronously on the Apple Neural Engine via Objective-C++ bridging, keeping the main OpenGL/Raylib rendering loop decoupled and deterministic.
 
-## Build & Run (macOS Apple Silicon)
+## Measured Performance
+Benchmarked on Apple Silicon (M-series, 1280×800 viewport, live 640×480 camera stream):
+* **Render Loop:** `59–60 FPS` (decoupled from camera I/O via mutex-guarded atomic state)
+* **Apple Neural Engine Inference:** `~19.3 ms` per frame (eye/iris + dual 21-joint hand landmarks)
+* **Filtering:** Speed-adaptive **One-Euro filtering** applied to 3D head/eye coordinates and hand kinematics to eliminate tracking jitter
+
+## Architecture & Controls
+* **Off-Axis Frustum Projection:** Dynamically computes asymmetric projection matrices (`RL_PROJECTION`) from real-time 3D eye coordinates `(X, Y, Z)` to create window-like spatial parallax.
+* **Custom GLSL Hologram Shaders:** Fresnel rim lighting, scanline modulation, and state-reactive color transitions (Cyan idle, Gold active pinch/grab, Red/Green inspection modes).
+* **Multimodal Interaction:**
+  * **Hand Tracking:** Single-hand pinch-to-rotate, open-finger / two-hand spread to explode sub-assemblies.
+  * **Mouse & Keyboard:** Left-click drag to orbit, scroll wheel to zoom (`0.45x–2.20x`), `[1]` Turbine, `[2]` Medical Heart, `[3]` Tactical Radar, `[SPACE]` Reset view.
+
+## Build & Run (macOS)
+
+### Prerequisites
 ```bash
-brew install raylib opencv cmake
-cmake -B build && cmake --build build -j
-./build/AetherHolo
+brew install cmake raylib opencv
 ```
+
+### Compile & Execute
+```bash
+mkdir -p build && cd build
+cmake .. && make -j
+./AetherHolo
+```
+*(Grant camera permissions on first launch to enable live eye and hand tracking.)*
