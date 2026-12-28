@@ -100,7 +100,7 @@ int main() {
     const int screenHeight = 800;
 
     SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_WINDOW_HIGHDPI);
-    InitWindow(screenWidth, screenHeight, "AetherHolo-3D | 60FPS Neural Engine Spatial Hologram");
+    SetConfigFlags(FLAG_MSAA_4X_HINT); InitWindow(screenWidth, screenHeight, "AetherHolo-3D | 60FPS Neural Engine Spatial Hologram");
     SetTargetFPS(60);
 
     Shader holoShader = LoadShader(FileExists("shaders/hologram.vs") ? "shaders/hologram.vs" : "../shaders/hologram.vs", FileExists("shaders/hologram.fs") ? "shaders/hologram.fs" : "../shaders/hologram.fs");
@@ -110,6 +110,7 @@ int main() {
     int boostLoc = GetShaderLocation(holoShader, "interactBoost");
     int clipLoc = GetShaderLocation(holoShader, "clipY");
     int layerLoc = GetShaderLocation(holoShader, "layerType");
+    int texFlagLoc = GetShaderLocation(holoShader, "hasTexture");
 
     Model ringOuter = LoadModelFromMesh(GenMeshTorus(0.14f, 1.15f, 24, 64));
     Model ringMid   = LoadModelFromMesh(GenMeshTorus(0.18f, 0.78f, 24, 48));
@@ -217,13 +218,18 @@ int organIndex = 0;
     UnloadImage(pipImg);
 
     SmartModel glbHeartOuter = LoadNormalizedModel("assets/heart_outer.obj", holoShader);
+    SmartModel glbHeartPBR = LoadNormalizedModel("assets/heart.glb", holoShader);
     SmartModel glbHeartInner = LoadNormalizedModel("assets/heart_inner.obj", holoShader);
+    SmartModel glbHeartVessels = LoadNormalizedModel("assets/heart_vessels.obj", holoShader);
     // Align both layers with identical scale & offset
     if (glbHeartOuter.loaded && glbHeartInner.loaded) {
         glbHeartOuter.normScale = 0.92f; glbHeartOuter.centerOffset = {0,0,0};
-        glbHeartInner.normScale = 1.08f; glbHeartInner.centerOffset = {0,0,0};
+        
+        if (glbHeartVessels.loaded) { glbHeartVessels.normScale = 0.84f; glbHeartVessels.centerOffset = {0,0,0}; } 
     }
-    SmartModel glbBrain = LoadNormalizedModel("assets/brain.obj", holoShader);
+    SmartModel glbBrainPBR = LoadNormalizedModel("assets/brain.glb", holoShader);
+    SmartModel glbBrainCortex = LoadNormalizedModel("assets/brain_cortex.obj", holoShader);
+    SmartModel glbBrainTracts = LoadNormalizedModel("assets/brain_tracts.obj", holoShader);
 
     while (!WindowShouldClose()) {
         float dt = GetFrameTime();
@@ -395,18 +401,31 @@ int organIndex = 0;
                 bladeCylinder.transform = MatrixMultiply(MatrixRotateZ(angle), baseRot);
                 DrawModel(bladeCylinder, {radialOut.x, radialOut.y, -1.0f + radialOut.z}, 0.55f, WHITE);
             }
-        } else if (activeMode == 2 && (glbHeartOuter.loaded || glbBrain.loaded)) {
+        } else if (activeMode == 2 && (glbHeartOuter.loaded || glbBrainCortex.loaded)) {
             float beat = 1.0f + ((organIndex == 0) ? 0.05f * powf(fmaxf(0.0f, sinf(time * 5.2f)), 6.0f) : 0.01f * sinf(time * 2.5f));
             if (organIndex == 0 && glbHeartOuter.loaded && glbHeartInner.loaded) {
                 int lInner = 1, lOuter = 0;
                 // 1. Draw opaque inner valves & chambers first
+                int hasTex = glbHeartPBR.loaded ? 1 : 0;
+                SetShaderValue(holoShader, texFlagLoc, &hasTex, SHADER_UNIFORM_INT);
                 SetShaderValue(holoShader, layerLoc, &lInner, SHADER_UNIFORM_INT);
-                DrawSmartModel(glbHeartInner, baseRot, {0.0f, 0.0f, -1.0f}, modelScale * beat);
+                DrawSmartModel(glbHeartPBR.loaded ? glbHeartPBR : glbHeartInner, baseRot, {0.0f, 0.0f, -1.0f}, modelScale * beat);
+                if (glbHeartVessels.loaded) { int lVes = 4; SetShaderValue(holoShader, layerLoc, &lVes, SHADER_UNIFORM_INT); DrawSmartModel(glbHeartVessels, baseRot, {0.0f, 0.0f, -1.0f}, modelScale * beat); }
                 // Direct anatomical cutaway & endoscopic interior view
-            } else if (glbBrain.loaded) {
-                int lBrain = 2;
-                SetShaderValue(holoShader, layerLoc, &lBrain, SHADER_UNIFORM_INT);
-                DrawSmartModel(glbBrain, baseRot, {0.0f, 0.0f, -1.0f}, modelScale * beat);
+            } else if (glbBrainCortex.loaded || glbBrainTracts.loaded) {
+                if (glbBrainTracts.loaded) {
+                    int lTracts = 5;
+                    SetShaderValue(holoShader, layerLoc, &lTracts, SHADER_UNIFORM_INT);
+                    DrawSmartModel(glbBrainTracts, baseRot, {0.0f, 0.02f, -1.0f}, modelScale * 0.80f * beat);
+                }
+                if (glbBrainCortex.loaded) {
+                    int lCortex = 2;
+                    Vector3 splitOff = Vector3Transform({explodeFactor * 0.55f, 0.0f, 0.0f}, baseRot);
+                    SetShaderValue(holoShader, layerLoc, &lCortex, SHADER_UNIFORM_INT);
+                    BeginBlendMode(BLEND_ALPHA);
+                    DrawSmartModel(glbBrainCortex, baseRot, Vector3Add({0.0f, 0.0f, -1.0f}, splitOff), modelScale * 0.96f * beat);
+                    EndBlendMode();
+                }
             }
         } else if (activeMode == 2) {
             float beat = 1.0f + 0.12f * powf(sinf(time * 5.5f), 4.0f);
