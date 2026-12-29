@@ -68,7 +68,6 @@ void main() {
     float microBump = noise3D(fragPosition * 110.0);
     float vessels   = vascularWeb(fragPosition);
 
-    // High-frequency normal bump for real organic wet membrane
     vec3 bumpN = normalize(N + vec3(fineTex - 0.5, microBump - 0.5, vessels * 0.6 - 0.2) * 0.22);
 
     vec3 V = normalize(viewPos - fragPosition);
@@ -77,11 +76,9 @@ void main() {
     vec3 L_rim  = normalize(vec3(-0.20, 0.30, -0.92));
 
     float NdotV = max(dot(bumpN, V), 0.0);
-    // Dramatic surgical spotlight falloff (deep realistic shadows, no flat plastic ambient)
     float diffKey  = pow(max(dot(bumpN, L_key), 0.0), 1.35);
     float diffFill = max(dot(bumpN, L_fill), 0.0) * 0.16;
 
-    // Strong crevice & fold ambient occlusion
     float dN = length(fwidth(N));
     float creviceAO = clamp(1.0 - dN * 2.4, 0.12, 1.0);
     float viewAO    = clamp(pow(NdotV, 0.65) * 0.85 + 0.15, 0.14, 1.0);
@@ -89,20 +86,16 @@ void main() {
 
     float fresnel = pow(1.0 - NdotV, 3.8);
 
-    // Sharp wet serous fluid glints
     vec3 H_key = normalize(L_key + V);
     float wetBroad = pow(max(dot(bumpN, H_key), 0.0), 32.0) * 0.22;
     float wetSharp = pow(max(dot(bumpN, H_key), 0.0), 220.0) * 1.35;
 
-    // Deep blood subsurface scattering only at grazing/backlit edges
     float sss = pow(1.0 - NdotV, 2.6) * (0.35 + 0.65 * max(dot(bumpN, L_rim), 0.0));
     float cutEdge = smoothstep(0.012, 0.0, abs(fragPosition.y - clipY));
 
     if (layerType == 2) {
-        // Clip out stray detached right-side fiber artifact in brain.glb
         if (fragPosition.x > 0.22 && fragPosition.y < -0.05 && dN > 0.35) discard;
 
-        // MULTI-TONE REALISTIC HUMAN BRAIN (Ivory-tan gyri + deep hemorrhagic sulci + blue/red pial vessels)
         float foldDepth = clamp(creviceAO * 0.72 + viewAO * 0.28, 0.0, 1.0);
         vec3 deepSulcus  = vec3(0.16, 0.025, 0.045); // Dark blood-rich cortical groove
         vec3 midCortex   = vec3(0.58, 0.36, 0.33);   // Grey-matter warm rose-tan
@@ -112,7 +105,6 @@ void main() {
         brainAlbedo = mix(brainAlbedo, crownGyrus, smoothstep(0.52, 0.88, foldDepth));
         brainAlbedo *= (0.82 + 0.36 * coarseTex);
 
-        // Distinct arterial red and venous blue micro-vessels across the pia mater
         float veinOrArtery = smoothstep(0.42, 0.58, noise3D(fragPosition * 15.0));
         vec3 vesselTint = mix(vec3(0.55, 0.03, 0.04), vec3(0.08, 0.14, 0.42), veinOrArtery);
         brainAlbedo = mix(brainAlbedo, vesselTint, vessels * 0.72);
@@ -127,23 +119,19 @@ void main() {
         finalColor = vec4(litColor + vec3(1.0, 0.88, 0.35) * cutEdge * 1.4, 1.0);
 
     } else if (layerType == 0 || layerType == 1 || layerType == 4) {
-        // MULTI-TONE REALISTIC HUMAN HEART (Dark striated myocardium + yellow epicardial fat + blue/red great vessels)
         float striation = sin(fragPosition.y * 85.0 + fineTex * 12.0) * 0.5 + 0.5;
         vec3 darkMuscle = mix(vec3(0.18, 0.018, 0.024), vec3(0.42, 0.045, 0.052), striation * 0.6 + coarseTex * 0.4);
         vec3 epicardialFat = vec3(0.78, 0.56, 0.20); // Realistic yellow cardiac fat deposits
 
-        // Great vessels anatomical color separation (upper region: vena cava/pulmonary blue vs aorta red)
         float upperVesselMask = smoothstep(0.04, 0.32, fragPosition.y);
         float venousRegion = smoothstep(-0.08, 0.12, -fragPosition.x + sin(fragPosition.y * 9.0) * 0.04) * upperVesselMask;
         float arterialRegion = (1.0 - venousRegion) * upperVesselMask;
 
-        // Fat follows coronary grooves & upper base
         float fatGroove = smoothstep(0.54, 0.76, coarseTex) * (1.0 - upperVesselMask * 0.6);
         vec3 heartAlbedo = mix(darkMuscle, epicardialFat, fatGroove * 0.75);
         heartAlbedo = mix(heartAlbedo, vec3(0.62, 0.07, 0.06), arterialRegion * 0.85);
         heartAlbedo = mix(heartAlbedo, vec3(0.09, 0.14, 0.38), venousRegion * 0.88);
 
-        // Coronary arteries & veins branching over the heart muscle
         vec3 coronaryColor = mix(vec3(0.75, 0.05, 0.05), vec3(0.08, 0.15, 0.48), smoothstep(0.45, 0.60, fineTex));
         heartAlbedo = mix(heartAlbedo, coronaryColor, vessels * 0.78);
 
