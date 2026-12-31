@@ -2,8 +2,6 @@
 
 Real-time **60 FPS Spatial Hologram & 3D Hand/Eye Tracking Engine** built in **C++17**, **Objective-C++ (Apple Vision Neural Engine)**, **OpenCV**, and **OpenGL / GLSL** for **Surgical Visualization, Robotics, and Autonomous Systems**.
 
-![AetherHolo-3D Surgical Visualization Demo](assets/demo.png)
-
 ## Overview
 `AetherHolo-3D` implements a low-latency **Head-Coupled Perspective (Off-Axis Projection)** pipeline coupled with 21-joint hand articulation and iris/eye tracking on macOS. Computer vision inference runs asynchronously on the Apple Neural Engine via Objective-C++ bridging, keeping the main OpenGL/Raylib rendering loop decoupled and deterministic.
 
