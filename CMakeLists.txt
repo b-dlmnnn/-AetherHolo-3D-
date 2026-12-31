@@ -8,6 +8,6 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3")
 find_package(raylib REQUIRED)
 find_package(OpenCV REQUIRED)
 
-add_executable(AetherHolo src/main.cpp src/apple_vision.mm)
+add_executable(AetherHolo src/main.cpp src/voice_cmd.mm src/apple_vision.mm)
 target_include_directories(AetherHolo PRIVATE include ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(AetherHolo PRIVATE raylib ${OpenCV_LIBS} "-framework Vision" "-framework CoreVideo" "-framework Foundation")
+target_link_libraries(AetherHolo PRIVATE raylib ${OpenCV_LIBS} "-framework Vision -framework AppKit -framework AVFoundation -framework Speech" "-framework CoreVideo" "-framework Foundation")

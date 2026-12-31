@@ -3,3 +3,4 @@ build/
 *.o
 *.a
 assets/*.obj
+*.bak

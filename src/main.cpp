@@ -6,6 +6,7 @@
 #include <mutex>
 #include <atomic>
 #include <cmath>
+#include "voice_cmd.h"
 #include <vector>
 #include <algorithm>
 
@@ -100,7 +101,8 @@ int main() {
     const int screenHeight = 800;
 
     SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_WINDOW_HIGHDPI);
-    SetConfigFlags(FLAG_MSAA_4X_HINT); InitWindow(screenWidth, screenHeight, "AetherHolo-3D | 60FPS Neural Engine Spatial Hologram");
+    SetConfigFlags(FLAG_MSAA_4X_HINT); InitVoiceCommands();
+    InitWindow(screenWidth, screenHeight, "AetherHolo-3D | 60FPS Neural Engine Spatial Hologram");
     SetTargetFPS(60);
 
     Shader holoShader = LoadShader(FileExists("shaders/hologram.vs") ? "shaders/hologram.vs" : "../shaders/hologram.vs", FileExists("shaders/hologram.fs") ? "shaders/hologram.fs" : "../shaders/hologram.fs");
@@ -203,6 +205,10 @@ int organIndex = 0;
     float rotY = 0.0f, rotX = 0.0f;
     float targetRotY = 0.0f, targetRotX = 0.0f;
     float explodeFactor = 0.0f;
+    bool showHUD = true;
+    std::string lastVoiceCmd = "LISTENING (Show heart / Show brain / Reset view)";
+    double lastVoiceLatencyMs = 0.0;
+    int voiceCmdCount = 0;
     int activeMode = 1;
 
     const int fingerEdges[20][2] = {
@@ -238,8 +244,8 @@ int organIndex = 0;
         if (IsKeyPressed(KEY_ONE)) activeMode = 1;
         if (IsKeyPressed(KEY_TWO)) { activeMode = 2; sliceY = 1.50f; }
         if (activeMode == 2 && (IsKeyPressed(KEY_TAB) || IsKeyPressed(KEY_O))) { organIndex = (organIndex + 1) % 2; sliceY = 1.50f; }
-        if (activeMode == 2 && (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W))) sliceY = std::min(1.50f, sliceY + 0.85f * dt);
-        if (activeMode == 2 && (IsKeyDown(KEY_DOWN) || IsKeyDown(KEY_S))) sliceY = std::max(-0.85f, sliceY - 0.85f * dt);
+        
+        
         if (IsKeyPressed(KEY_THREE)) activeMode = 3;
 
         VisionOutput vOut{};
@@ -301,6 +307,10 @@ int organIndex = 0;
                 }
                 float rawSpread = std::clamp((pinchDist - 0.09f) * 3.0f, 0.0f, 1.0f);
                 explodeFactor = spreadFilter.filter(rawSpread, dt);
+                if (false) {
+                    float rawSpread = isPinching ? 0.0f : std::clamp((pinchDist - 0.14f) * 2.5f, 0.0f, 1.0f);
+                    explodeFactor = spreadFilter.filter(rawSpread, dt);
+                }
             }
         } else if (explodeFactor < 0.08f) {
             // Sadece model kapaliysa kendi etrafinda yavasca doner; parcalara ayrildiysa HAVADA SABIT KALIR!
@@ -321,6 +331,7 @@ int organIndex = 0;
             explodeFactor = 0.0f;
             targetRotX = 0.0f;
             modelScale = 1.0f;
+            sliceY = 1.50f;
         }
 
         rotY = Lerp(rotY, targetRotY, 10.0f * dt);
@@ -343,10 +354,24 @@ int organIndex = 0;
 
         float boost = (activeHands != 0) ? (0.4f + explodeFactor * 0.8f) : 0.0f;
         SetShaderValue(holoShader, colorLoc, activeCol, SHADER_UNIFORM_VEC3);
-        float activeClip = (activeMode == 2) ? sliceY : 5.0f;
+        float activeClip = 5.0f;
         SetShaderValue(holoShader, clipLoc, &activeClip, SHADER_UNIFORM_FLOAT);
         SetShaderValue(holoShader, boostLoc, &boost, SHADER_UNIFORM_FLOAT);
 
+        
+                double vLat = 0.0;
+        std::string vCmd = PollVoiceCommand(vLat);
+        if (!vCmd.empty()) {
+            lastVoiceCmd = vCmd;
+            lastVoiceLatencyMs = vLat;
+            voiceCmdCount++;
+            if (vCmd == "Show heart") { activeMode = 2; organIndex = 0; }
+            else if (vCmd == "Show brain") { activeMode = 2; organIndex = 1; }
+            else if (vCmd == "Reset view") { modelScale = 1.0f; explodeFactor = 0.0f; }
+            else if (vCmd == "Toggle HUD") { showHUD = !showHUD; }
+        }
+
+        if (IsKeyPressed(KEY_H)) showHUD = !showHUD;
         BeginDrawing();
         ClearBackground((Color){2, 6, 12, 255});
 
@@ -405,13 +430,11 @@ int organIndex = 0;
             float beat = 1.0f + ((organIndex == 0) ? 0.05f * powf(fmaxf(0.0f, sinf(time * 5.2f)), 6.0f) : 0.01f * sinf(time * 2.5f));
             if (organIndex == 0 && glbHeartOuter.loaded && glbHeartInner.loaded) {
                 int lInner = 1, lOuter = 0;
-                // 1. Draw opaque inner valves & chambers first
                 int hasTex = glbHeartPBR.loaded ? 1 : 0;
                 SetShaderValue(holoShader, texFlagLoc, &hasTex, SHADER_UNIFORM_INT);
                 SetShaderValue(holoShader, layerLoc, &lInner, SHADER_UNIFORM_INT);
                 DrawSmartModel(glbHeartPBR.loaded ? glbHeartPBR : glbHeartInner, baseRot, {0.0f, 0.0f, -1.0f}, modelScale * beat);
                 if (glbHeartVessels.loaded) { int lVes = 4; SetShaderValue(holoShader, layerLoc, &lVes, SHADER_UNIFORM_INT); DrawSmartModel(glbHeartVessels, baseRot, {0.0f, 0.0f, -1.0f}, modelScale * beat); }
-                // Direct anatomical cutaway & endoscopic interior view
             } else if (glbBrainCortex.loaded || glbBrainTracts.loaded) {
                 if (glbBrainTracts.loaded) {
                     int lTracts = 5;
@@ -478,17 +501,17 @@ int organIndex = 0;
         rlLoadIdentity();
 
         DrawRectangle(16, 16, 650, 124, (Color){5, 15, 28, 200});
-        DrawRectangleLines(16, 16, 650, 124, (Color){0, 210, 255, 150});
-        DrawText("AETHERHOLO-3D // 60FPS NEURAL ENGINE 21-JOINT & EYE TRACKING", 28, 26, 17, (Color){0, 230, 255, 255});
-        DrawText(TextFormat("NEURAL EYE TRACKING: X=%.2f Y=%.2f Z=%.2f [%s]", eyePos.x, eyePos.y, eyePos.z, faceLocked ? "LOCKED" : "SEARCHING"), 28, 54, 14, faceLocked ? GREEN : ORANGE);
-        DrawText(activeHands != 0 ? TextFormat("HANDS: %d (%s) | EXPLODE SPREAD: %.0f%%", activeHands, activeHands == 2 ? "TWO-HAND SPREAD" : (isPinching ? "PINCH GRAB & ROTATE" : "FINGER SPREAD"), explodeFactor * 100.0f) : "HANDS: PINCH TO ROTATE | OPEN FINGERS OR 2 HANDS TO EXPLODE", 28, 76, 14, activeHands != 0 ? GOLD : SKYBLUE);
-        DrawText("MODES: [1] TURBINE  [2] MEDICAL (TAB: HEART/BRAIN | UP/DOWN: SLICE)  [3] RADAR", 28, 104, 13, LIGHTGRAY);
+        if (showHUD) DrawRectangleLines(16, 16, 650, 124, (Color){0, 210, 255, 150});
+        if (showHUD) DrawText("AETHERHOLO-3D // 60FPS NEURAL ENGINE 21-JOINT & EYE TRACKING", 28, 26, 17, (Color){0, 230, 255, 255});
+        if (showHUD) DrawText(TextFormat("NEURAL EYE TRACKING: X=%.2f Y=%.2f Z=%.2f [%s]", eyePos.x, eyePos.y, eyePos.z, faceLocked ? "LOCKED" : "SEARCHING"), 28, 54, 14, faceLocked ? GREEN : ORANGE);
+        if (showHUD) DrawText(activeHands != 0 ? TextFormat("HANDS: %d (%s) | EXPLODE SPREAD: %.0f%%", activeHands, activeHands == 2 ? "TWO-HAND SPREAD" : (isPinching ? "PINCH GRAB & ROTATE" : "FINGER SPREAD"), explodeFactor * 100.0f) : "HANDS: PINCH TO ROTATE | OPEN FINGERS OR 2 HANDS TO EXPLODE", 28, 76, 14, activeHands != 0 ? GOLD : SKYBLUE);
+        if (showHUD) DrawText("MODES: [1] TURBINE  [2] MEDICAL (TAB: HEART/BRAIN)  [3] RADAR", 28, 104, 13, LIGHTGRAY);
 
-        DrawTexture(pipTex, screenWidth - 236, 16, WHITE);
-        DrawRectangleLines(screenWidth - 236, 16, 220, 165, faceLocked ? GREEN : RED);
-        DrawText(TextFormat("FPS: %d | NEURAL: %.1f ms", GetFPS(), visionLatencyMs.load()), screenWidth - 236, 188, 14, GREEN);
+        if (showHUD) DrawTexture(pipTex, screenWidth - 236, 16, WHITE);
+        if (showHUD) DrawRectangleLines(screenWidth - 236, 16, 220, 165, faceLocked ? GREEN : RED);
+        if (showHUD) DrawText(TextFormat("FPS: %d | NEURAL: %.1f ms", GetFPS(), visionLatencyMs.load()), screenWidth - 236, 188, 14, GREEN);
 
-        EndDrawing();
+                EndDrawing();
     }
 
     running.store(false);
@@ -500,6 +523,7 @@ int organIndex = 0;
     UnloadModel(ringMid);
     UnloadModel(coreSphere);
     UnloadModel(bladeCylinder);
+    ShutdownVoiceCommands();
     CloseWindow();
     return 0;
 }
