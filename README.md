@@ -12,12 +12,13 @@ Benchmarked on Apple Silicon (M-series, 1280×800 viewport, live 640×480 camera
 * **Render Loop:** `59–60 FPS` (decoupled from camera I/O via mutex-guarded atomic state)
 * **Apple Neural Engine Inference:** `~8.5–19 ms` per frame (eye/iris + dual 21-joint hand landmarks)
 * **Filtering:** Speed-adaptive **One-Euro filtering** applied to 3D head/eye coordinates and hand kinematics to eliminate tracking jitter
+* **On-Device Speech Recognition:** Offline macOS `Speech.framework` / `AVAudioEngine` command pipeline with real-time dispatch-to-render latency (`ms`) telemetry
 
 ## Controls & Modes
 * **`[1]` Turbine Assembly** | **`[2]` Medical Anatomy (`TAB`: Cardiac / Neuro)** | **`[3]` Radar Array**
 * **`[E]` Endoscopic Fly-In:** Smoothly transitions the camera inside cardiac chambers / anatomical structures with camera-mounted endoscopic lighting
-* **`[UP / DOWN]` or `[W / S]`:** Real-time GLSL anatomical cross-section slicing plane
 * **`[H]`:** Toggle HUD overlay for pure spatial display
+* **Voice Commands (Offline):** `"Heart"` / `"Brain"` (organ switch), `"Reset"` (reset view), `"HUD"` / `"Hide"` (toggle overlay)
 * **Spatial & Mouse Controls:** Hand pinch-to-rotate, open-finger spread to explode, mouse orbit & scroll zoom (`0.45x–6.50x`), `[SPACE]` reset
 
 ## Build & Run (macOS)
