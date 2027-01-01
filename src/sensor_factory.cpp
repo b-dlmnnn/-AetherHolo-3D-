@@ -1,7 +1,12 @@
 #include "aether_sdk.h"
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <iostream>
+#include <mutex>
+#include <thread>
 #include <vector>
 #include <opencv2/imgproc.hpp>
 
@@ -74,8 +79,38 @@ std::unique_ptr<ISensorProvider> CreateSensorProvider() {
 namespace aether {
 
 class CrossPlatformSensorProvider : public ISensorProvider {
+private:
+    std::atomic<bool> running_{false};
+    std::thread voiceThread_;
+    std::mutex voiceMutex_;
+    std::string pendingCmd_;
+    std::chrono::steady_clock::time_point triggerTime_;
+
+    static std::string NormalizeCommand(const std::string& raw) {
+        std::string lower = raw;
+        std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+        if (lower.find("brain") != std::string::npos) return "Show brain";
+        if (lower.find("heart") != std::string::npos) return "Show heart";
+        if (lower.find("reset") != std::string::npos) return "Reset view";
+        if (lower.find("hud") != std::string::npos || lower.find("hide") != std::string::npos) return "Toggle HUD";
+        return "";
+    }
+
 public:
     bool Initialize() override {
+        running_ = true;
+        voiceThread_ = std::thread([this]() {
+            std::string line;
+            while (running_ && std::getline(std::cin, line)) {
+                std::string cmd = NormalizeCommand(line);
+                if (!cmd.empty()) {
+                    std::lock_guard<std::mutex> lock(voiceMutex_);
+                    pendingCmd_ = std::move(cmd);
+                    triggerTime_ = std::chrono::steady_clock::now();
+                }
+            }
+        });
+        voiceThread_.detach();
         return true;
     }
 
@@ -138,14 +173,24 @@ public:
     }
 
     VoiceEvent PollVoice() override {
-        return VoiceEvent{};
+        std::lock_guard<std::mutex> lock(voiceMutex_);
+        if (pendingCmd_.empty()) return VoiceEvent{};
+        VoiceEvent ev;
+        ev.triggered = true;
+        ev.command = std::move(pendingCmd_);
+        auto now = std::chrono::steady_clock::now();
+        ev.latencyMs = std::chrono::duration<double, std::milli>(now - triggerTime_).count();
+        pendingCmd_.clear();
+        return ev;
     }
 
     const char* BackendName() const override {
-        return "CrossPlatform-OpenCV-Spatial";
+        return "CrossPlatform-OpenCV-VoiceStream";
     }
 
-    void Shutdown() override {}
+    void Shutdown() override {
+        running_ = false;
+    }
 };
 
 std::unique_ptr<ISensorProvider> CreateSensorProvider() {
