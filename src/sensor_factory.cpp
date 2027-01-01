@@ -78,7 +78,7 @@ std::unique_ptr<ISensorProvider> CreateSensorProvider() {
 
 namespace aether {
 
-class CrossPlatformSensorProvider : public ISensorProvider {
+class ExperimentalFallbackProvider : public ISensorProvider {
 private:
     std::atomic<bool> running_{false};
     std::thread voiceThread_;
@@ -185,7 +185,7 @@ public:
     }
 
     const char* BackendName() const override {
-        return "CrossPlatform-OpenCV-VoiceStream";
+        return "Experimental-OpenCV-Fallback";
     }
 
     void Shutdown() override {
@@ -194,7 +194,7 @@ public:
 };
 
 std::unique_ptr<ISensorProvider> CreateSensorProvider() {
-    return std::make_unique<CrossPlatformSensorProvider>();
+    return std::make_unique<ExperimentalFallbackProvider>();
 }
 
 } // namespace aether
